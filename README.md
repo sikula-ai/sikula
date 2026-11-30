@@ -137,267 +137,18 @@ Use this when you want to clarify a product task description into a formal imple
 
 These commands also support interactive modes (`--interactive`) and answers-file injection for strict control. See [Writing Sikula Tasks](docs/writing-tasks.md) for full details on advanced contract workflows.
 
-**Author and check a delivery plan**
-
-```bash
-sikula delivery assess .sikula/tasks/my-task.refined.md
-sikula delivery assess .sikula/tasks/my-task.refined.md --json
-sikula delivery prepare .sikula/tasks/my-task.refined.md
-sikula delivery prepare .sikula/tasks/my-task.refined.md --json
-sikula delivery check .sikula/delivery/my-task/plan.yaml
-sikula delivery check .sikula/delivery/my-task/plan.yaml --json
-sikula delivery status .sikula/delivery/my-task/plan.yaml
-sikula delivery status .sikula/delivery/my-task/plan.yaml --json
-sikula delivery amend prepare .sikula/delivery/my-task/plan.yaml --split-unit oversized-unit
-sikula delivery amend apply .sikula/delivery/my-task/plan.yaml --proposal PROPOSAL_ID --dry-run
-sikula delivery amend apply .sikula/delivery/my-task/plan.yaml --proposal PROPOSAL_ID
-sikula delivery run-next .sikula/delivery/my-task/plan.yaml --dry-run
-sikula delivery run-next .sikula/delivery/my-task/plan.yaml
-sikula delivery run-next .sikula/delivery/my-task/plan.yaml --prepare-budget-split
-sikula delivery run-next .sikula/delivery/my-task/plan.yaml --reset-failed
-sikula delivery run-next .sikula/delivery/my-task/plan.yaml \
-  --agent-provider implementer=antigravity
-sikula delivery run .sikula/delivery/my-task/plan.yaml --dry-run
-sikula delivery run .sikula/delivery/my-task/plan.yaml
-sikula delivery run .sikula/delivery/my-task/plan.yaml --max-units 3
-sikula delivery run .sikula/delivery/my-task/plan.yaml \
-  --max-elapsed-minutes 60
-sikula delivery run .sikula/delivery/my-task/plan.yaml --reset-failed
-sikula delivery verify .sikula/delivery/my-task/plan.yaml
-sikula delivery verify .sikula/delivery/my-task/plan.yaml --json
-sikula delivery finalize .sikula/delivery/my-task/plan.yaml --dry-run
-sikula delivery finalize .sikula/delivery/my-task/plan.yaml
-```
-
-Use `delivery assess` after task refinement when you want Sikula to recommend a
-standard single-contract run, a delivery plan, or further clarification. The
-recommendation is platform-neutral and advisory: it does not start either
-workflow, write source artifacts, create state, or update Git, and the operator
-still makes the final choice.
-
-Use the remaining commands to author, validate, and inspect the tracked parent
-plan for larger work split into delivery units. By default, `delivery prepare`
-writes:
-
-- `.sikula/delivery/<slug>/plan.yaml`
-- `.sikula/delivery/<slug>/units/<unit-slug>.md`
-
-`delivery prepare` is an authoring step only. It writes tracked plan and unit
-artifacts but does not start implementation, create task state, mutate delivery
-progress, or update branches. Generated plan and unit metadata must be bounded,
-single-line, and free of absolute local paths. Explicit HTTP routes such as
-`GET /api/v1/resource` and full `http://` or `https://` URLs remain valid
-metadata.
-Delivery preparation preserves canonical source-task asset declarations in the
-relevant unit tasks and blocks before writing when their assignment is
-incomplete or invalid. Delivery amendments preserve the same boundary when
-splitting an existing unit. See [Writing Sikula Tasks](docs/writing-tasks.md#task-assets)
-and [Delivery Plans](docs/delivery-plans.md) for the asset syntax and assignment
-rules.
-
-For larger work, the preparation assistant can choose a hierarchy of local groups.
-Each group gets independent contract and source-authority checks; parents review
-their own work and checked child interfaces without receiving every descendant
-contract. Repeating the same `delivery prepare` command resumes saved preparation
-under unchanged inputs and configuration, with finite attempts and terminal stops
-preserved. Private preparation records stay under `.sikula/state/delivery-preparation/`.
-Changed inputs require a new plan ID. The resulting plan uses the usual readiness,
-checkpoint, repair and final-gate flow. A checked hierarchy can carry more total
-outcomes than one authoring or review exchange; each exchange remains bounded.
-Current source, plan-size and execution limits still apply, and readiness rejects
-plans without a complete supported verification route.
-Maintainers can exercise this path with the opt-in
-[real-provider preparation smoke](docs/hierarchical-preparation-smoke.md).
-The [deterministic capacity experiment](docs/hierarchical-delivery-capacity.md)
-exercises full delivery and recovery on growing synthetic plans without external provider calls.
-
-Freshly authored plans are bound to the source task path and content hash. The
-authoring draft must explicitly classify inherited hard constraints such as
-repository ownership, authoritative read-only dependencies, stop-and-follow-up
-rules, security boundaries, and prohibited fallbacks. Correctable ambiguity or
-contract gaps receive bounded preparation recovery; confirmed external prerequisites
-stop immediately. A separate read-only
-verification pass compares the source task, declared constraints, and generated
-units before anything is published, so an authored empty list cannot silently
-drop a governing rule. When that pass identifies a concrete omitted or incompletely
-assigned constraint, Sikula makes one bounded constraints-only repair and verifies
-the result again without changing generated units or their asset assignments.
-Repairs preserve obligations and constraints by ID, so inserting an omitted item
-between existing items does not block preparation. Authoring, verification and
-repair failures report their phase and a safe error code; detailed model output
-remains in the local audit. Authority verification can correct malformed JSON or
-unsupported fields once, with unchanged inputs and all authority checks retained.
-Persistent gaps stop preparation with their bounded kind, summary, and affected
-unit IDs rather than being reported as an artifact-write failure. Published plans
-contain only bounded `preserved`
-constraint metadata. Existing plans without these additive fields remain
-compatible.
-For `stop_and_follow_up`, `preserved` means the prerequisite is still unresolved:
-prepare marks each affected unit blocked and writes no plan artifacts. Existing or
-manually authored plans are checked again by `delivery run-next`, which returns
-`delivery.stop_and_follow_up_required` before creating or resuming a child task.
-Resolve the prerequisite in the authoritative task input and prepare the plan again;
-`--reset-failed` does not bypass this stop.
-
-Generated unit tasks are also checked for source-defined values that must be used
-exactly, such as localization keys, enum values, API field names, and fixed copy.
-When authoring leaves only a dangling reference to values in the parent task,
-Sikula copies the verifier-identified source lines into the affected unit contract
-and verifies the result again. Scope, dependencies, assets, and budgets are not
-changed by this repair.
-
-Prepared units use `budget.max_planner_steps: 1` by default. A limit of `2` is
-allowed only for tightly coupled work; limits of `3` or more are rejected.
-During `run-next`, planner output that exceeds the unit budget stops before
-implementation. The planner receives the effective limit and gets one bounded
-re-evaluation opportunity to consolidate the complete unit safely. If the unit
-still requires more steps, the oversized result is preserved and the unit must
-be split through a delivery amendment; `--reset-failed` cannot bypass this stop.
-With `--prepare-budget-split`, `run-next` can prepare, but not apply, a verified
-split proposal.
-
-Delivery units are bounded by their declared production scope. If a unit
-requires changes outside that scope or in an externally owned dependency,
-Sikula stops the unit and preserves its work for inspection instead of
-continuing or retrying unchanged. This post-agent check covers actual filesystem
-changes, including persistent gitignored configuration while pruning platform-owned
-disposable dependency and build output, rather than trusting provider-reported paths.
-Use `delivery amend prepare` for a scope correction;
-resolve external dependency gaps through the owning repository or workflow.
-`--reset-failed` remains available only for ordinary retryable failures. See
-[Delivery Plans](docs/delivery-plans.md) for detailed scope rules, terminal
-failure codes, recovery actions, and amendment behavior.
-
-Successful new units produce fingerprinted handoffs for dependent units.
-`run-next` assembles completed result commits into `final_branch` in dependency
-order and starts subsequent child worktrees from the assembled commit without
-changing the operator checkout. Delivery amendments validate completed
-dependencies against that assembly and commit the updated plan and replacement
-contracts directly to `final_branch`, so prepare, apply, and continued execution
-do not require a helper checkout. `delivery run` repeatedly invokes that same
-one-unit path, stops on the first blocker or failure, and automatically
-finalizes a completed plan. By default it is bounded to the active units that
-exist when the command starts, plus one integration-repair slot for plans with
-source-bound obligations and one slot per checkpoint; `--max-units` and the between-unit soft
-`--max-elapsed-minutes` limit can stop earlier without failing the plan.
-Each explicit `delivery run --reset-failed` invocation retries the current
-ordinary retryable failed child once and continues only after that retry
-succeeds; a later failure stops again and requires another explicit invocation.
-`run-next` remains available for explicit one-unit execution and recovery.
-Newly prepared delivery plans require a final integration gate for the exact
-assembled commit. `delivery run` invokes it after the last unit, or the
-operator can run `delivery verify` explicitly. The gate conservatively reuses
-exact-tree child validation or reruns enabled build, test, and check phases,
-then performs a read-only whole-candidate review and a separate security review
-for security-sensitive plans. Freshly prepared plans bind source requirements
-to stable obligation IDs and owning units; whole-candidate approval requires a
-terminal satisfied result for every obligation. Fresh authoring also accounts for every
-source fragment, including independently verified context-only decisions. Obligations
-may be delivered collectively by their assigned units; amendments preserve that
-ownership without requiring each replacement to deliver the entire outcome.
-When the final gate identifies an eligible `repair_required` gap in an existing
-obligation, `delivery run` can append one small repair unit within the existing
-owners' permitted scope. It runs that unit through the normal child pipeline and
-requires a fresh final gate. Completed units stay unchanged. Repair authoring has
-at most two attempts across interruptions and resume; only one repair unit may
-be published per verification node (one for root-only plans). External dependency, security, scope, and missing-evidence
-stops do not become permission to invent replacement work. Rerun `delivery run`
-to resume an interrupted repair or continue after a unit/time bound.
-`delivery finalize` never invokes an LLM and
-requires a current passing final gate for every delivery plan.
-
-During normal preparation, the LLM can also place intermediate integration
-checkpoints where downstream work depends on a coherent completed group.
-`delivery run` verifies these groups, performs eligible bounded repair, and
-re-verifies before releasing dependent units. `run-next` cannot bypass the barrier.
-Preparation independently checks which source requirements and context each checkpoint
-needs. When that attribution still matches, both reviewers receive the relevant exact
-source fragments, shared rules and local plan context. Otherwise verification uses the
-full source within the existing limits. Preparation can separately verify which
-requirements are fully discharged by a checkpoint and which remain for final integration.
-With that approval, the final gate uses exact remaining authority, checked child interfaces
-and compact evidence references. Both reviewers independently assess applicability;
-child internals and review history do not accumulate in their prompts.
-A full subgroup review can request verification of a defect wholly delegated to
-one child. A confirmed child finding can use local repair; a child approval cannot
-erase the subgroup's rejection or bypass the final gate.
-`delivery status` distinguishes an accepted historical checkpoint handoff from the
-evidence applicable to the current candidate. Changed code requires fresh
-verification; the final gate establishes that evidence before finalization.
-For supported small groups, it combines checkpoint results with direct work and
-checks that those results still apply to the current code. This reduces repeated
-context. With independently checked final responsibility, uncertain applicability
-first triggers a bounded review of the affected checkpoint on the final candidate,
-including required security review. The final gate then reassesses integration.
-With intact independent authority, an oversized textual change diff also triggers
-bounded checkpoint refresh before parent review, including at intermediate levels.
-The parent still reviews integration; refresh reuses existing budgets and does not
-increase plan-size limits or bypass missing evidence and security stops.
-Historical admission and completed units stay unchanged. An eligible semantic gap
-inside one independently attributed leaf checkpoint can go directly to that node's
-bounded repair, including when security requested its re-verification. The repair
-uses the existing node budget; affected checkpoints and the final gate must pass
-again. For an already independently attributed hierarchy, a separate reviewer checks
-the repair's changed authority before publication. The repaired checkpoint and its
-ancestors can then retain compact review packets without treating old approval as
-approval of the new contract. A complete compact review can also send a gap in a
-parent's retained integration requirement directly to that parent's repair budget,
-including at the final gate, when all immediate-child evidence is applicable.
-Repair authoring uses retained requirements and child interfaces instead of expanding
-all descendant contracts. Changed parent authority is independently reviewed before
-publication; implementation still needs fresh verification. Unsupported findings and
-repeated uncertainty use full review when it fits; otherwise verification stops
-without sending an oversized prompt or granting approval.
-Preparation can nest checkpoints using `parent_id`: a parent checks its own
-integration requirements and the evidence of its immediate children. `unit_ids`
-and `obligation_ids` describe the whole subtree; `depends_on` still orders unit
-execution. Children pass before the parent releases its downstream consumers.
-Both reviewers use independently checked authority at each level, and accepted
-intermediate evidence survives interruption. Text and JSON identify a checkpoint's
-parent. Each checkpoint retains its own persistent repair budget.
-A hierarchy with independently checked authority can proceed using bounded local
-packets even when its expanded full review is too large. Leaves still require full
-scoped review; global source, plan and unit limits remain. When a composing
-checkpoint needs fresh candidate evidence, verification can descend into the affected
-children and then reassess their parents. Semantic and security review share accepted
-child work while deciding applicability independently. Durable node reservations bound
-this recovery across interruption and resume; descendant history does not accumulate
-in parent prompts. The final gate remains mandatory.
-Large textual change sets can trigger fresh checkpoint review after complete Git
-metadata inspection with bounded memory and work. A long file list does not need
-to fit into a reviewer prompt; incomplete inspection and unsupported changes still
-require fitting full review or stop verification.
-Successful checkpoints retain private structured obligation results bound to the
-reviewed candidate and gate attempt. Handoff checks verify their integrity without
-replaying review logs or adding history to prompts. Missing or damaged evidence
-blocks continuation; the final gate still reviews the complete final candidate.
-Evidence resolution shares bounded reads within each operation and rechecks file
-contents before returning. Hierarchical coverage checks traverse direct results and
-child references without copying every descendant result into each ancestor.
-Exceeding the aggregate resource allowance produces
-`delivery_verification.evidence_budget_exhausted`, a technical stop requiring
-investigation; it cannot authorize extra review calls or bypass a terminal stop.
-Task completion output and `delivery status` report provider invocation counts,
-failed attempts, measured provider time, content-free input/output sizes, and
-explicit provider-reported token usage when available. Unavailable token data
-remains unknown; Sikula does not estimate token counts or monetary cost.
-Task state also keeps the effective configuration of each actual run or resume
-invocation so later audit tooling can distinguish unchanged and mixed-config
-execution without changing resume behavior.
-See [Delivery Plans](docs/delivery-plans.md).
-
 **Run a task into a branch**
 
 ```bash
-sikula run .sikula/tasks/my-task.md
-# Optional: abort before agents if the task is not ready enough for delivery
-sikula run .sikula/tasks/my-task.md --require-contract-ready
+sikula run .sikula/contracts/my-task.contract.md --require-contract-ready
 sikula status
 sikula summary <task-id> > pr-body.md
 git diff <base-branch>...sikula/<task-stem>-<task-id>
 ```
 
-Use this when the task file is ready to act as the implementation contract and you want Sikula to run the gated delivery pipeline. See [Writing Sikula Tasks](docs/writing-tasks.md) for contract readiness gates and task-writing guidance.
+Run the prepared contract through implementation, configured validation and
+independent review. The readiness gate stops incomplete contracts before agents
+start. See [Writing Sikula Tasks](docs/writing-tasks.md) for contract requirements.
 
 After a completed isolated task or delivered review-fix with a publishable
 commit, `sikula summary <task-id>` prints deterministic PR-ready Markdown to stdout. The projection
@@ -411,6 +162,59 @@ are not publishable implementation results.
 PR-ready output requires a safe recorded branch, a full result commit, and no preserved worktree.
 No-change and `--no-isolate` runs are intentionally rejected because they do
 not provide a standalone commit to publish.
+
+**Deliver a larger request**
+
+Use a delivery plan when work needs several dependent implementation tasks.
+Sikula prepares small units, runs them one at a time in isolated worktrees,
+then assembles their commits into one delivery branch without changing your
+checkout.
+
+```bash
+# Optional: ask whether this request needs a plan or a single task
+sikula delivery assess .sikula/tasks/my-task.refined.md
+
+# Prepare, inspect and commit the generated plan and unit contracts
+sikula delivery prepare .sikula/tasks/my-task.refined.md
+sikula delivery check .sikula/delivery/my-task/plan.yaml
+git add .sikula/tasks/my-task.refined.md .sikula/delivery/my-task/
+git commit -m "Prepare delivery plan"
+
+# Preview execution, then run up to three units
+sikula delivery run .sikula/delivery/my-task/plan.yaml --dry-run
+sikula delivery run .sikula/delivery/my-task/plan.yaml --max-units 3
+sikula delivery status .sikula/delivery/my-task/plan.yaml
+
+# Continue and finalize when the plan passes its final gate
+sikula delivery run .sikula/delivery/my-task/plan.yaml
+```
+
+Preparation preserves source requirements, constraints and assigned assets.
+It can choose intermediate checkpoints or a hierarchy of groups; you do not
+need to place them manually. Preparation writes plan and unit files without
+starting implementation. Review those files before committing them.
+
+Checkpoints verify a completed group before dependent units proceed. The
+**final gate** checks integration on the assembled candidate; every delivery
+plan must pass it before finalization. Eligible findings can trigger bounded
+automatic repair followed by fresh verification. Text and JSON output show
+checkpoint and final-gate status.
+
+Rerun `delivery run` to continue after a unit limit or a resumable interruption.
+An eligible failed child requires an explicit `--reset-failed`; this does not bypass security
+or scope stops, missing evidence, or exhausted checkpoint/final-gate repair
+budgets. Inspect `delivery status` for the next action. Oversized units can be
+split through a checked amendment; some blockers require a follow-up plan or
+external work.
+
+Hierarchy keeps individual review requests bounded, but source, plan and execution
+limits still apply. Large plans can take substantial time and need operator
+intervention. Synthetic capacity tests verify coordination and recovery, not
+real-model judgment or unattended reliability.
+
+See [Delivery Plans](docs/delivery-plans.md) for preparation, amendments, recovery,
+limits and JSON output, and [Delivery Recovery Acceptance](docs/delivery-autonomy-acceptance.md)
+for the tested recovery paths.
 
 **Review an existing branch**
 

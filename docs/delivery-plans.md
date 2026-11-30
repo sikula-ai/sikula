@@ -18,6 +18,40 @@ large request
   -> final delivery branch
 ```
 
+## Execution And Recovery Limits
+
+Delivery runs one unit at a time in one Git repository. Checkpoints verify
+completed groups before dependent work proceeds, and every plan requires a
+current passing final integration gate before finalization. A checkpoint pass
+alone does not approve later changes to the assembled candidate.
+
+Sikula can repair ordinary validation failures and eligible integration findings
+within finite budgets. After a resumable interruption or a unit/time limit, rerun
+`delivery run`. An eligible failed child requires an explicit `--reset-failed`;
+this retries that child once in the invocation and preserves completed units.
+It does not reset checkpoint or final-gate repair budgets, bypass security or
+scope boundaries, or reconstruct missing evidence. Use `delivery status` to
+inspect the blocker and supported next action. Exhausted local repair budgets
+require operator action or follow-up work; a new invocation does not provide
+another automatic repair allowance.
+
+Hierarchical preparation and verification bound individual model requests.
+Whole-source, plan-size and active-unit limits still apply; a plan must fit a
+complete supported verification route. The
+[capacity experiment](hierarchical-delivery-capacity.md) verifies deterministic
+coordination and recovery with fake providers, not model judgment or unattended
+reliability on arbitrary large tasks. The
+[recovery acceptance matrix](delivery-autonomy-acceptance.md) distinguishes
+automatic recovery from explicit operator intervention.
+
+## Compatibility
+
+Loading and resuming standalone task states from the released 0.3.0 remains
+supported. Delivery plans were introduced after that release. Intermediate
+unreleased delivery formats are not migrated; retain the matching Sikula
+revision for an active development-version plan rather than editing progress
+or verification evidence to make it load in another revision.
+
 ## Choose An Execution Mode
 
 After refining a task, ask Sikula for an advisory workflow recommendation:
@@ -101,6 +135,20 @@ Generated unit task files should remain product and behavior descriptions with
 acceptance criteria, reviewer focus, security/privacy notes, out-of-scope notes,
 and verification expectations. They should not become file-by-file
 implementation scripts.
+
+For larger requests, the preparation assistant can choose a hierarchy of local
+groups. Each group receives independent checks of its contracts and assigned
+source requirements. Parents review their own work and checked child interfaces
+without receiving every descendant contract. The resulting plan uses the same
+readiness, execution, checkpoint, repair and final-gate commands as a flat plan.
+
+Repeating `delivery prepare` resumes saved hierarchical preparation when inputs
+and configuration are unchanged. Completed responses and finite attempt budgets
+are retained, including rejections and terminal stops. Changed inputs require a
+new plan ID. Private preparation records live under
+`.sikula/state/delivery-preparation/`, separately from execution progress.
+The opt-in [preparation smoke](hierarchical-preparation-smoke.md) exercises this
+path with a real provider; it does not execute the generated plan.
 
 When the source task contains canonical direct-list `## Assets` as described in
 [Writing Sikula Tasks](writing-tasks.md#task-assets), the authoring assistant
@@ -624,6 +672,12 @@ ordinary `depends_on` edges. The coordinator rejects unknown references, future
 contributors and cycles introduced by barriers. Malformed LLM declarations receive
 one audited correction before publication; hard prerequisite stops take precedence.
 
+Checkpoints can be nested with `parent_id`. Each parent's `unit_ids` and
+`obligation_ids` cover its subtree, while `depends_on` still orders unit
+execution. Children pass before the parent releases downstream consumers.
+Each level reviews its own integration requirements and immediate child evidence
+within a local packet bound and retains its own repair budget across resume.
+
 Preparation also attributes source authority to checkpoints and independently
 checks that attribution against the complete source and all unit contracts.
 Each source-accounting record can carry `checkpoint_ids`: null or omission means
@@ -653,9 +707,10 @@ all exclusions against the complete source and contracts before the writer can i
 With that unchanged approval, the final gate receives exact retained source and
 accounting, direct work and compact child evidence references with checked interfaces.
 Child internal requirements, contracts and historical reviews do not accumulate in
-its prompt. Missing or changed approval uses full authority. Nested hierarchy and
-removal of whole-plan size limits remain separate work. An oversized packet is
-rejected before provider work, never truncated.
+its prompt. Missing or changed approval uses full authority within the packet limit.
+Nested checkpoints apply the same local review boundary at each level;
+whole-plan limits still apply. An oversized packet is rejected before provider
+work, never truncated.
 
 `delivery run` checks a completed group before downstream execution. An eligible
 semantic gap triggers the existing bounded repair flow, followed by another
@@ -712,7 +767,7 @@ findings and repeated uncertainty select full review; external-dependency and se
 boundaries remain stops. Full-review findings also feed bounded repair.
 Historical admission records and already completed units remain unchanged.
 
-The composed path supports up to eight nonoverlapping checkpoints and 32 direct
+Each composed review supports up to eight immediate child checkpoints and 32 direct
 units, within fixed context and change budgets. Other shapes use full review when its rendered packet fits;
 otherwise verification reports `delivery_verification.hierarchy_required`. Required security review
 and final validation still cover the current candidate. With separately approved

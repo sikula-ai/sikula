@@ -7,44 +7,66 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
-- **Runtime Version JSON**: Added `sikula version --json` with an explicit `sikula.cli.v1` runtime-version projection, available without project configuration, provider setup, or state writes. Invalid or unavailable metadata fails with a sanitized diagnostic; `sikula --version` retains its text behavior.
-- **PR-Ready Task Summary**: Added `sikula summary <task-id>` to render deterministic, privacy-safe PR Markdown from a completed isolated task or review-fix with a publishable commit, without modifying state or exposing raw task text, prompts, provider output, review prose, diagnostics, or absolute paths.
-- **Antigravity Usage Metrics**: Antigravity calls now consume the CLI's structured JSON result and contribute explicit input, output, total, and cache-read token counts to provider-neutral usage records. The minimum supported Antigravity CLI version is now 1.1.12.
-- **Run Invocation Config Evidence**: New task states record the effective configuration of every actual run or resume invocation, while legacy states remain explicitly distinguishable so downstream audit and metrics tooling cannot treat partial configuration history as complete.
-- **Delivery Usage Observability**: Task completion and delivery status now report provider invocation attempts, failed attempts, measured provider time, content-free input/output sizes, and explicit provider-reported token usage when available, without estimating missing tokens or monetary cost.
-- **Bounded Delivery Execution**: Added `sikula delivery run` to execute current plan units one at a time through the existing `run-next` path, optionally retry the current failed child once with explicit `--reset-failed`, stop safely at explicit unit or elapsed limits and operational blockers, and automatically finalize completed plans.
-- **Delivery Mode Assessment**: Added `sikula delivery assess` to recommend a standard run, delivery plan, or further task clarification from project-aware, platform-neutral evidence without starting implementation or writing delivery artifacts.
-- **Delivery Branch Assembly**: `delivery run-next` now assembles completed unit result commits into the plan's final branch in dependency order, starts later child worktrees from that assembled commit, preserves original result SHA ancestry, and records resumable fail-closed conflict metadata without changing the operator checkout. `delivery finalize` reconciles legacy or interrupted completed plans through the same assembly engine.
-- **Delivery Handoffs**: Completed delivery units now produce versioned, fingerprinted handoffs with allowlisted result and validation metadata. Dependent units validate and consume those handoffs as Analyst context while legacy progress remains compatible.
-- **Delivery Unit Sizing And Budgets**: Delivery preparation now emits sizing, risk, and budget metadata; units default to one planner step, tightly coupled two-step units remain explicit exceptions, and oversized planner results stop before implementation. `run-next --prepare-budget-split` can prepare a verified split proposal without applying it.
-- **Delivery Recovery And Amendments**: Delivery units can resume, reconcile terminal children, and retry linked failed children through `run-next --reset-failed`. Model-assisted `delivery amend prepare` plus deterministic `amend apply` preview/application safely split eligible units without losing completed work or audit history; amendment preflight now uses the assembled delivery head and apply retains the updated plan and replacement contracts in `final_branch` without changing the operator checkout.
-- **Delivery Plans**: Added `sikula delivery prepare`, `check`, `status`, `run-next`, and `finalize` for authoring, validating, executing, inspecting, and finalizing large requests as tracked plans of isolated Sikula units, with dry-run and privacy-safe JSON projections.
-- **Delivery Plan Metadata**: Plans can describe monorepo components and project-relative unit scope paths, and delivery execution accepts the standard per-agent model, provider, and timeout overrides.
-- **Delivery Boundary Stops**: Delivery children now inherit fingerprinted unit constraints, enforce effective production scope across provider attempts and retained deterministic tool mutations, and stop with stable non-retryable scope-amendment or external-dependency dispositions. Malformed disposition advertisements fail closed, while run-next and bounded-run dry-runs mirror scope preflight. Status, execution, and amendment preparation preserve sanitized evidence and expose explicit recovery actions without leaking raw child state.
-- **Delivery Source Continuity**: Delivery preparation and amendments now preserve canonical source-task assets through deterministic unit assignment and rendering while independently verifying inherited hard constraints and rejecting verbatim source-task constraint summaries before publishing executable units or projecting checked plans.
-- **Self-hosting Guidance**: Added Sikula-specific agent guidance, role-specific review/security/test-writer rules, and init-template comments for safe self-hosted Sikula development.
-- **Review Fix Current Branch**: Added `sikula review --fix --current-branch` so operators can apply review fixes to the currently checked-out branch while Sikula keeps write-capable agent work in an isolated worktree, delivers by local fast-forward only after safety checks pass, and never pushes or opens pull requests.
+
+- **Delivery plans for larger tasks.** Prepare a plan of small dependent units,
+  run them in isolated worktrees, and assemble their results into one delivery
+  branch. `delivery assess` helps choose between a single task and a plan.
+- **Checkpoints and a final integration gate.** Plans can verify completed groups
+  before dependent work starts, repair eligible findings within finite budgets,
+  and check the final candidate before finalization. Hierarchical preparation
+  and review keep individual model requests bounded as plans grow.
+- **Delivery recovery and amendments.** Resume interrupted work, explicitly retry
+  eligible failed units, or prepare and apply a checked proposal to split an
+  oversized unit. Completed work is retained; scope, security and exhausted-budget
+  stops require operator attention.
+- **Fix the current branch through isolated review.**
+  `sikula review --fix --current-branch` applies successful fixes by fast-forward
+  after validation and review, without pushing or opening a pull request.
+- **PR summaries and runtime information.** `sikula summary <task-id>` produces
+  PR-ready Markdown without raw prompts or logs. `sikula version --json` reports
+  the invoked version without requiring project configuration.
+- **Usage reporting.** Task and delivery output include provider call counts,
+  measured provider time and reported token usage, including Antigravity usage.
+  Run and resume configuration is retained for local audit. Missing usage is
+  left unknown; no monetary cost is estimated.
 
 ### Changed
-- **Delivery Planner Budgets**: Delivery child planners now receive the unit's effective step limit and re-evaluate an oversized plan once, while preserving the existing pre-implementation split gate when safe consolidation is not possible.
-- **Task Branch Names**: New isolated runs omit known `.refined`, `.contract`, and `.vN` workflow suffixes from the task stem used in `sikula/<task-stem>-<task-id>` branches.
-- **Test Writer Context**: During multi-step runs, per-step TestWriter passes now use the active step's changed files and focused diff instead of the full accumulated task diff; the final full-task pass still receives the integrated change.
-- **Self-hosting Write Scope**: Expanded the repository's self-hosted Sikula write scope to include user-facing documentation and `CHANGELOG.md` while keeping configuration, agent guidance, contributing docs, generated guidelines, and package metadata maintainer-owned.
+
+- Multi-step TestWriter passes use the current step's changes; the final pass
+  still checks the integrated result.
+- Generated task branch names omit workflow suffixes such as `.refined`,
+  `.contract` and `.vN`.
+- Antigravity integration now requires CLI version 1.1.12 or newer.
 
 ### Fixed
-- **Delivery Scope Audit Completeness**: Write-agent audits now reject tracked provider-config collisions, fail safely on ordinary workspace-setup errors, inspect every physical provider attempt before retries or later Fixer calls, persist the invocation's immutable lexical and resolved production and active Fixer test-write roots independently of progress heartbeats, recover interrupted writes before runtime-scope changes, traverse directories through no-follow identity-checked handles, inspect the full worktree for nested project roots, accept unchanged internal symlink scope aliases while rejecting retargets and nested escapes, retain only bounded mixed-source content, and preserve successful-audit and separately labeled sibling paths for amendment evidence.
-- **Delivery Boundary Consistency**: Assembled dependencies can no longer broaden an exact-file unit scope by deleting it or replacing it with a directory, child constraint contexts retain every bounded legacy-valid unit identity without leaking unsafe values into provider prompts, the highest-priority persisted terminal failure code controls amendment recovery and parent projection over older disposition or wrapper-failure evidence, and direct run/status output no longer recommends reset for non-retryable delivery children.
-- **Delivery Boundary Recovery**: Delivery scope is revalidated in the active assembled child worktree before runtime construction, malformed advertised Implementer dispositions persist a non-retryable terminal stop even after partial writes, amendments reassign constrained superseded units to every replacement before plan validation, and amendment evidence plus child recovery consistently use the injected state store.
-- **Delivery Boundary Validation**: Fresh plans independently verify source-task constraint completeness, every constrained amendment receives and verifies inherited rules, production-scope audits include gitignored filesystem writes and interruption baselines, invalid assembled scopes stop terminally, and amendment evidence reports the actual runtime-narrowed scope.
-- **Antigravity Read-Only Enforcement**: Antigravity calls now deliver complete requests through a separate temporary attached workspace instead of the ignored stdin sentinel, keeping prompt files outside project snapshots and result commits. All calls reject active hooks before writing those files; generation, analyst, reviewer, and security-reviewer calls also disable slash-command expansion and use a generated read-tool-only agent. Repository read-only calls retain disposable-copy mutation detection and treat an attempted project mutation as one non-retryable provider contract violation while preserving its usage observation.
-- **Delivery Amendment Proposal Replay:** Prepared split proposals with multiple unit budget fields now preserve canonical budget ordering across JSON storage and replay, so an immediate dry-run or apply no longer fails with `delivery_amend.proposal_output_mismatch` despite unchanged inputs.
-- **Delivery Authoring Output Parsing:** Delivery assessment, plan preparation, and amendment preparation now recover one unambiguous schema-matching JSON object from otherwise valid model output surrounded by incidental prose, while malformed, nested, duplicate-key, non-finite, and multiple response objects still fail closed.
-- **Delivery Amendment Components:** delivery amend prepare and delivery run-next --prepare-budget-split now constrain authored replacement component metadata to exact source-plan component IDs and require omission when the source plan declares no components.
-- **Automatic Task Preparation**: Task refinement and contract preparation now select the single schema-matching JSON object from model output, tolerating source-code braces in preambles while rejecting malformed or ambiguous response objects.
-- **Failure Diagnostics**: Claude calls now use structured CLI result output so persistent stderr warnings no longer hide provider-owned failure status or change retry classification; retry and task history keep only safe categorized failure messages. Long Gradle validation output preserves multiple bounded raw `What went wrong` blocks in private validation state.
-- **Windows CLI Execution**: CLI providers installed as `.cmd` or `.bat` wrappers, Gradle projects using `gradlew.bat`, and Maven projects using `mvnw.cmd` now launch through the Windows command processor with safe encoding for arguments and wrapper paths containing literal percent signs. Provider text pipes use UTF-8 independently of the process locale; streaming agents, batch-backed provider calls, and shell-backed build-tool calls use job-backed process-tree cleanup; build-tool output replaces undecodable bytes without overriding the locale encoding; and Python dependency sync supports interpreter paths containing spaces. Native provider command resolution stays direct, while streaming native agents gain the same Windows cleanup guarantees. Non-Windows provider launches remain unchanged.
-- **Worktree Prompt Context**: Isolated run and review guards now require committed `extra_rules` files only for enabled agent phases, while still failing fast when consumed prompt-context files would be missing, stale, or non-file paths in the worktree start ref.
-- **Task Worktree Detection**: Starting a task for another project from inside an unrelated Sikula worktree no longer triggers the current-project worktree guard, while task files and project roots that belong to the active worktree remain blocked.
+
+- Task and delivery preparation better handle incidental prose, reordered repair
+  items and correctable response-format errors. Delivery preparation failures
+  identify the phase and a safe error code while preserving prerequisite and
+  scope restrictions.
+- Delivery execution preserves source requirements and assigned assets, detects
+  out-of-scope changes, and prevents stale verification from approving changed
+  code. Checkpoint and final-gate activity is visible in the terminal.
+- Dependency changes regenerate configured build outputs before review or build
+  when build validation is enabled, avoiding repair loops caused by stale lockfiles.
+- Repairs in isolated standalone runs and delivery plans can reversibly remove
+  obsolete agent-created files on supported POSIX systems, avoiding empty-file
+  failures and repeated requests for manual deletion.
+- Windows provider wrappers and build commands handle paths, text encoding,
+  timeouts and process cleanup more reliably. Claude failures and long Gradle
+  errors retain clearer diagnostics.
+- Antigravity read-only calls reject repository mutations and active hooks;
+  temporary prompt files stay outside the project.
+- Isolated runs require only the prompt-rule files used by enabled phases and
+  no longer reject another project merely because the command was launched from
+  an unrelated Sikula worktree.
+
+### Compatibility
+
+Standalone task states from 0.3.0 remain supported for loading and resume.
+Delivery plans are new since that release; intermediate development formats
+are not migrated. Every supported delivery plan requires a current passing
+final gate before finalization.
 
 ## [0.3.0] - 2026-06-29
 
