@@ -64,6 +64,7 @@ PUBLIC_AUTHORING_ERROR_CODES = frozenset(
         "delivery_prepare": (
             "authoring_failed output_invalid recovery_failed recovery_scope_changed "
             "hierarchy_required hierarchy_output_invalid hierarchy_draft_invalid hierarchy_authority_changed hierarchy_stale "
+            "hierarchy_interface_too_large "
             "hierarchy_evidence_unavailable hierarchy_budget_exhausted hierarchy_locked prerequisite_stop readonly_violation "
         ),
         "delivery_unit_context_verification": (

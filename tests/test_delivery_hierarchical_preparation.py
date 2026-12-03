@@ -586,7 +586,7 @@ def test_whitespace_only_approval_does_not_consume_correction_round(setup, feedb
 
 
 @pytest.mark.parametrize(
-    "damage", ["unknown_source", "missing_accounting", "cycle", "missing_shared_source", "oversized"]
+    "damage", ["unknown_source", "missing_accounting", "cycle", "missing_shared_source", "oversized_response"]
 )
 def test_invalid_proposals_fail_before_independent_review(setup, damage):
     def broken(stage, packet):
@@ -603,7 +603,9 @@ def test_invalid_proposals_fail_before_independent_review(setup, damage):
         elif damage == "missing_shared_source":
             data["children"][0]["source_fragment_ids"] = []
         else:
-            data["children"][0]["integration_context"] = "x" * 5000
+            from core.delivery_preparation_tree import MAX_PREPARATION_RESPONSE_BYTES
+
+            data["children"][0]["integration_context"] = "x" * MAX_PREPARATION_RESPONSE_BYTES
         return json.dumps(data)
 
     llm = TreeLLM(hook=broken)
@@ -611,6 +613,69 @@ def test_invalid_proposals_fail_before_independent_review(setup, damage):
         prepare(setup, llm)
     assert [stage for stage, _ in llm.calls] == ["route", "author"]
     assert public_delivery_preparation_failure(caught.value) is not None
+
+
+@pytest.mark.parametrize("character", ["a", "é", "🙂"])
+@pytest.mark.parametrize("size", [4096, 4097])
+def test_child_interface_limit_counts_utf8_bytes_without_rewriting(setup, character, size):
+    from core.delivery_obligations import delivery_authority_fragment_map
+    from core.delivery_preparation_tree import parse_node, PreparationDraftCorrection
+
+    fragments = tuple(delivery_authority_fragment_map(SOURCE))
+    data = proposal("root", fragments, branch=True)
+    width = len(character.encode("utf-8"))
+    context = character * (size // width) + "x" * (size % width)
+    data["children"][0]["integration_context"] = context
+    kwargs = dict(key="root", source=SOURCE, fragment_ids=fragments, root=setup[0])
+    if size == 4096:
+        node = parse_node(json.dumps(data), **kwargs)
+    else:
+        with pytest.raises(PreparationDraftCorrection) as caught:
+            parse_node(json.dumps(data), **kwargs)
+        assert caught.value.code == "delivery_prepare.hierarchy_interface_too_large"
+        assert "4097 UTF-8 bytes; the limit is 4096" in caught.value.feedback
+        node = caught.value.node
+    assert node.proposal["children"][0]["integration_context"] == context
+
+
+@pytest.mark.parametrize("context", [None, [], "", " \n\t", " " * 4097])
+def test_malformed_child_interface_cannot_obtain_size_correction(setup, context):
+    def malformed(stage, packet):
+        if stage == "author":
+            data = proposal("root", [f["id"] for f in packet["source_fragments"]], branch=True)
+            data["children"][0]["integration_context"] = context
+            return json.dumps(data)
+
+    llm = TreeLLM(hook=malformed)
+    with pytest.raises(DeliveryAuthoringParseError) as caught:
+        prepare(setup, llm)
+    assert caught.value.code == "delivery_prepare.hierarchy_required"
+    assert [stage for stage, _ in llm.calls] == ["route", "author"]
+
+
+def test_nested_interface_correction_keeps_accepted_parent_and_sibling(setup):
+    def oversized(stage, packet):
+        if stage == "author" and packet["node_id"] == "beta" and not packet["feedback"]:
+            data = proposal("beta", [f["id"] for f in packet["source_fragments"]], branch=True)
+            data["children"][0]["integration_context"] = "x" * 4168
+            return json.dumps(data)
+
+    llm = TreeLLM(depth=2, hook=oversized)
+    draft = prepare(setup, llm)
+    assert len(draft.units) == 7
+    assert [s for s, p in llm.calls if p.get("node_id") == "beta"] == [
+        "author",
+        "review",
+        "author",
+        "review",
+        "integration",
+    ]
+    assert sum(s == "author" and p["node_id"] == "root" for s, p in llm.calls) == 1
+    assert sum(s == "author" and p["node_id"] == "alpha" for s, p in llm.calls) == 1
+    beta_child = next(p for s, p in llm.calls if s == "author" and p["node_id"] == "beta.alpha")
+    assert beta_child["scope_contract"] == "Provide the alpha contribution through an explicit stable interface."
+    count = len(llm.calls)
+    assert prepare(setup, llm) == draft and len(llm.calls) == count
 
 
 @pytest.fixture
@@ -636,14 +701,190 @@ def inconsistent_proposal(packet, damage="combined"):
         data["units"][0]["task_markdown"] = data["units"][0]["task_markdown"].replace(
             "## Verification", "## Verification\n\nRun from the repository root:"
         )
+    if damage == "interface":
+        for child in data["children"]:
+            child["integration_context"] = "é" * 2048 + "x"
+    if damage == "quote":
+        data["units"][0]["task_markdown"] += '\nReturn the state "done" exactly.\n'
     return data
 
 
-@pytest.mark.parametrize("damage", ["heading", "accounting", "delegation", "summary", "markdown", "combined"])
+def render_inconsistent_proposal(data, damage):
+    output = json.dumps(data)
+    if damage == "quote":
+        output = output.replace(r"\"done\"", r'\"done"', 1)
+    return output
+
+
+@pytest.mark.parametrize("verdict", ["approved", "revise"])
+def test_quote_only_correction_preserves_the_original_review_and_raw_audit(setup, verdict):
+    raw_outputs = []
+
+    def quoting(stage, packet):
+        if stage == "author":
+            if packet["feedback"]:
+                # Only change serialization; keep the exact reviewed proposal.
+                return json.dumps(packet["previous_proposal"])
+            data = proposal("root", [f["id"] for f in packet["source_fragments"]])
+            data["units"][0]["task_markdown"] += '\nReturn the state "done" exactly.\n'
+            raw = render_inconsistent_proposal(data, "quote")
+            with pytest.raises(json.JSONDecodeError):
+                json.loads(raw)
+            raw_outputs.append(raw)
+            return raw
+        if stage == "review":
+            assert 'Return the state "done" exactly.' in packet["proposal"]["units"][0]["task_markdown"]
+            assert "unescaped quotation mark" in packet["draft_validation_feedback"]
+            return json.dumps(
+                {
+                    "kind": verdict,
+                    "input_fingerprint": packet["input_fingerprint"],
+                    "feedback": "Missing atomic rollback." if verdict == "revise" else "",
+                }
+            )
+
+    llm = TreeLLM(depth=0, hook=quoting)
+    audit = []
+    for _ in range(2):
+        if verdict == "revise":
+            with pytest.raises(DeliveryAuthoringParseError, match="Hierarchical preparation") as exc:
+                prepare(setup, llm, audit.append)
+            assert exc.value.code == "delivery_prepare.hierarchy_budget_exhausted"
+        else:
+            assert len(prepare(setup, llm, audit.append).units) == 1
+    assert [stage for stage, _ in llm.calls] == ["route", "author", "review", "author"]
+    assert any(r.get("raw_output") == raw_outputs[0] for r in audit)
+
+
+@pytest.mark.parametrize("first_verdict", ["approved", "revise"])
+@pytest.mark.parametrize("context_verdict", ["approved", "revise"])
+def test_quote_correction_reviews_new_repository_evidence_and_replays_verdict(setup, first_verdict, context_verdict):
+    root, _, _ = setup
+    (root / "src/api.py").write_bytes(b"API = 'existing'\n")
+
+    def quoting(stage, packet):
+        if stage == "author":
+            if packet["feedback"]:
+                if "repository_evidence" not in packet:
+                    return json.dumps({"context_paths": ["src/api.py"]})
+                return json.dumps(packet["previous_proposal"])
+            data = proposal("root", [f["id"] for f in packet["source_fragments"]])
+            data["units"][0]["task_markdown"] += '\nReturn the state "done" exactly.\n'
+            return render_inconsistent_proposal(data, "quote")
+        if stage == "review":
+            has_context = "repository_evidence" in packet
+            if has_context:
+                assert packet["repository_evidence"]["files"][0]["text"] == "API = 'existing'\n"
+                assert "unescaped quotation mark" in packet["correction_feedback"]
+                if first_verdict == "revise":
+                    assert "Missing atomic rollback." in packet["correction_feedback"]
+            verdict = context_verdict if has_context else first_verdict
+            return json.dumps(
+                {
+                    "kind": verdict,
+                    "input_fingerprint": packet["input_fingerprint"],
+                    "feedback": "Missing atomic rollback." if verdict == "revise" else "",
+                }
+            )
+
+    llm = TreeLLM(depth=0, hook=quoting)
+    for _ in range(2):
+        if context_verdict == "revise":
+            with pytest.raises(DeliveryAuthoringParseError) as exc:
+                prepare(setup, llm)
+            assert exc.value.code == "delivery_prepare.hierarchy_budget_exhausted"
+        else:
+            assert len(prepare(setup, llm).units) == 1
+    assert [stage for stage, _ in llm.calls] == ["route", "author", "review", "author", "author", "review"]
+    reviews = [packet for stage, packet in llm.calls if stage == "review"]
+    assert reviews[0]["proposal"] == reviews[1]["proposal"]
+    assert reviews[0]["input_fingerprint"] != reviews[1]["input_fingerprint"]
+
+
+@pytest.mark.parametrize(
+    "damage", ["title", "two_quotes", "truncated", "trailing_comma", "extra_object", "duplicate", "control_character"]
+)
+def test_quote_recovery_does_not_accept_other_malformed_envelopes(setup, damage):
+    def broken(stage, packet):
+        if stage != "author":
+            return None
+        data = proposal("root", [f["id"] for f in packet["source_fragments"]])
+        field = "title" if damage == "title" else "task_markdown"
+        data["units"][0][field] += ' Return the state "done" exactly.'
+        output = render_inconsistent_proposal(data, "quote")
+        if damage == "two_quotes":
+            data["units"][0][field] += ' Return the state "open" exactly.'
+            output = render_inconsistent_proposal(data, "quote").replace(r"\"open\"", r'\"open"')
+        elif damage == "truncated":
+            output = output[:-1]
+        elif damage == "trailing_comma":
+            output = output[:-1] + ",}"
+        elif damage == "extra_object":
+            output += " {}"
+        elif damage == "duplicate":
+            output = output[:-1] + ', "title": "Duplicate"}'
+        elif damage == "control_character":
+            output = output.replace("Return the state", "Return\x00the state")
+        return output
+
+    llm = TreeLLM(depth=0, hook=broken)
+    for _ in range(2):
+        with pytest.raises(DeliveryAuthoringParseError) as exc:
+            prepare(setup, llm)
+        assert exc.value.code == "delivery_prepare.hierarchy_output_invalid"
+    assert [stage for stage, _ in llm.calls] == ["route", "author"]
+
+
+@pytest.mark.parametrize("missing_escape", ["opening", "closing"])
+def test_quote_recovery_preserves_complete_proposal_values(setup, missing_escape):
+    from core.delivery_obligations import delivery_authority_fragment_map
+    from core.delivery_preparation_tree import PreparationDraftCorrection, parse_node
+
+    root, task, _ = setup
+    source = task.read_text()
+    fragments = tuple(delivery_authority_fragment_map(source))
+    data = proposal("root", list(fragments))
+    markdown = data["units"][0]["task_markdown"] + '\nUse `STATE = "done"` and keep café unchanged.\n'
+    data["units"][0]["task_markdown"] = markdown
+    output = json.dumps(data, ensure_ascii=False, indent=2)
+    malformed = output.replace(r"\"done\"", r'"done\"' if missing_escape == "opening" else r'\"done"')
+    with pytest.raises(PreparationDraftCorrection) as exc:
+        parse_node(malformed, key="root", source=source, fragment_ids=fragments, root=root)
+    assert exc.value.code == "delivery_prepare.hierarchy_output_invalid"
+    expected = parse_node(output, key="root", source=source, fragment_ids=fragments, root=root)
+    assert exc.value.node == expected
+    assert 'Use `STATE = "done"` and keep café unchanged.' in exc.value.node.units[0].task_markdown
+    assert exc.value.node.proposal["source_accounting"] == data["source_accounting"]
+    assert exc.value.node.proposal["obligations"] == data["obligations"]
+    assert exc.value.node.proposal["constraints"] == data["constraints"]
+
+
+def test_quote_defect_in_last_semantic_round_cannot_obtain_another_attempt(setup):
+    def broken(stage, packet):
+        if stage == "author" and packet["feedback"]:
+            data = packet["previous_proposal"]
+            data["units"][0]["task_markdown"] += '\nReturn the state "done" exactly.\n'
+            return render_inconsistent_proposal(data, "quote")
+        if stage == "review":
+            return json.dumps(
+                {"kind": "revise", "input_fingerprint": packet["input_fingerprint"], "feedback": "Missing behavior."}
+            )
+
+    llm = TreeLLM(depth=0, hook=broken)
+    for _ in range(2):
+        with pytest.raises(DeliveryAuthoringParseError) as exc:
+            prepare(setup, llm)
+        assert exc.value.code == "delivery_prepare.hierarchy_output_invalid"
+    assert [stage for stage, _ in llm.calls] == ["route", "author", "review", "author"]
+
+
+@pytest.mark.parametrize(
+    "damage", ["heading", "accounting", "delegation", "summary", "markdown", "combined", "interface", "quote"]
+)
 def test_unapproved_draft_collects_independent_feedback_before_its_one_correction(correction_setup, damage):
     def broken(stage, packet):
         if stage == "author" and packet["node_id"] == "root" and not packet["feedback"]:
-            return json.dumps(inconsistent_proposal(packet, damage))
+            return render_inconsistent_proposal(inconsistent_proposal(packet, damage), damage)
 
     llm = TreeLLM(depth=1, hook=broken)
     audit = []
@@ -654,6 +895,10 @@ def test_unapproved_draft_collects_independent_feedback_before_its_one_correctio
     original, correction = root_calls[0][1], root_calls[2][1]
     assert correction["feedback"] and correction["previous_proposal"]
     assert len(correction["feedback"].encode()) <= 4096
+    if damage == "interface":
+        for child in ("alpha", "beta"):
+            assert f"Child {child} integration_context is 4097 UTF-8 bytes; the limit is 4096" in correction["feedback"]
+        assert root_calls[1][1]["proposal"]["children"][0]["integration_context"] == "é" * 2048 + "x"
     if damage in {"delegation", "combined"}:
         assert (
             'child_ids is [], but the current child source_fragment_ids require ["alpha", "beta"]'
@@ -667,20 +912,36 @@ def test_unapproved_draft_collects_independent_feedback_before_its_one_correctio
     assert {k: v for k, v in original.items() if k not in {"feedback", "previous_proposal"}} == {
         k: v for k, v in correction.items() if k not in {"feedback", "previous_proposal"}
     }
-    assert any(r.get("parsed", {}).get("error_code") == "delivery_prepare.hierarchy_draft_invalid" for r in audit)
+    expected_code = {"interface": "hierarchy_interface_too_large", "quote": "hierarchy_output_invalid"}.get(
+        damage, "hierarchy_draft_invalid"
+    )
+    assert any(r.get("parsed", {}).get("error_code") == "delivery_prepare." + expected_code for r in audit)
     count = len(llm.calls)
     assert prepare(correction_setup, llm, audit.append) == draft
     assert len(llm.calls) == count
 
 
 @pytest.mark.parametrize(
-    "boundary", ["source", "constraint_source", "owner", "accounting_ref", "prerequisite", "scope", "marker", "asset"]
+    "boundary",
+    [
+        "source",
+        "child_source",
+        "dependency",
+        "constraint_source",
+        "owner",
+        "accounting_ref",
+        "prerequisite",
+        "scope",
+        "marker",
+        "asset",
+    ],
 )
-def test_draft_correction_never_masks_unknown_authority_or_prerequisite_stop(correction_setup, boundary):
+@pytest.mark.parametrize("damage", ["combined", "interface", "quote"])
+def test_draft_correction_never_masks_unknown_authority_or_prerequisite_stop(correction_setup, boundary, damage):
     def broken(stage, packet):
         if stage != "author":
             return None
-        data = inconsistent_proposal(packet)
+        data = inconsistent_proposal(packet, damage)
         if boundary in {"source", "constraint_source"}:
             data["obligations"][0]["source_fragment_ids"].append("invented-source")
             if boundary == "constraint_source":
@@ -693,6 +954,10 @@ def test_draft_correction_never_masks_unknown_authority_or_prerequisite_stop(cor
                         "disposition": "preserved",
                     }
                 ]
+        elif boundary == "child_source":
+            data["children"][0]["source_fragment_ids"].append("invented-source")
+        elif boundary == "dependency":
+            data["children"][0]["depends_on"] = ["invented-dependency"]
         elif boundary == "owner":
             data["obligations"][0]["unit_ids"].append("invented-owner")
         elif boundary == "accounting_ref":
@@ -705,33 +970,45 @@ def test_draft_correction_never_masks_unknown_authority_or_prerequisite_stop(cor
             data["units"][0]["asset_paths"] = ["../outside"]
         else:
             data["constraints"] = [{"kind": " stop_and_follow_up ", "detail": "Missing required external input."}]
-        return json.dumps(data)
+        return render_inconsistent_proposal(data, damage)
 
     llm = TreeLLM(depth=1, hook=broken)
     for _ in range(2):
         with pytest.raises(DeliveryAuthoringParseError) as exc:
             prepare(correction_setup, llm)
-        assert exc.value.code != "delivery_prepare.hierarchy_draft_invalid"
+        assert exc.value.code not in {
+            "delivery_prepare.hierarchy_draft_invalid",
+            "delivery_prepare.hierarchy_interface_too_large",
+        }
     assert [stage for stage, _ in llm.calls] == ["route", "author"]
 
 
-def test_repeated_inconsistent_draft_cannot_refill_correction_budget(correction_setup):
+@pytest.mark.parametrize("damage", ["combined", "interface", "quote"])
+def test_repeated_inconsistent_draft_cannot_refill_correction_budget(correction_setup, damage):
     def broken(stage, packet):
         if stage == "author":
-            return json.dumps(inconsistent_proposal(packet))
+            return render_inconsistent_proposal(inconsistent_proposal(packet, damage), damage)
 
     llm = TreeLLM(depth=1, hook=broken)
     for _ in range(2):
         with pytest.raises(DeliveryAuthoringParseError) as exc:
             prepare(correction_setup, llm)
-        assert exc.value.code == "delivery_prepare.hierarchy_draft_invalid"
+        expected_code = {"interface": "hierarchy_interface_too_large", "quote": "hierarchy_output_invalid"}.get(
+            damage, "hierarchy_draft_invalid"
+        )
+        assert exc.value.code == "delivery_prepare." + expected_code
+        if damage == "interface":
+            code, message = public_delivery_preparation_failure(exc.value)
+            assert code == exc.value.code and "UTF-8 byte limit" in message
+            assert "alpha" not in message and "é" not in message
     assert [stage for stage, _ in llm.calls] == ["route", "author", "review", "author"]
 
 
-def test_draft_correction_and_semantic_recovery_share_the_same_budget(correction_setup):
+@pytest.mark.parametrize("damage", ["combined", "interface", "quote"])
+def test_draft_correction_and_semantic_recovery_share_the_same_budget(correction_setup, damage):
     def correction_then_gap(stage, packet):
         if stage == "author" and not packet["feedback"]:
-            return json.dumps(inconsistent_proposal(packet))
+            return render_inconsistent_proposal(inconsistent_proposal(packet, damage), damage)
         if stage == "review":
             return json.dumps(
                 {"kind": "revise", "input_fingerprint": packet["input_fingerprint"], "feedback": "Missing behavior."}
@@ -745,7 +1022,8 @@ def test_draft_correction_and_semantic_recovery_share_the_same_budget(correction
     assert [stage for stage, _ in llm.calls] == ["route", "author", "review", "author", "review"]
 
 
-def test_deterministic_and_semantic_gaps_are_resolved_together_without_extra_rounds(correction_setup):
+@pytest.mark.parametrize("damage", ["combined", "interface", "quote"])
+def test_deterministic_and_semantic_gaps_are_resolved_together_without_extra_rounds(correction_setup, damage):
     interface = "reserve(key, quantity) -> Result; release(key) -> Result; both are idempotent."
 
     def repair(stage, packet):
@@ -753,7 +1031,7 @@ def test_deterministic_and_semantic_gaps_are_resolved_together_without_extra_rou
             return None
         if stage == "author":
             if not packet["feedback"]:
-                return json.dumps(inconsistent_proposal(packet))
+                return render_inconsistent_proposal(inconsistent_proposal(packet, damage), damage)
             assert "Deterministic checks:" in packet["feedback"]
             assert "Independent review:" in packet["feedback"]
             assert interface in packet["feedback"]
@@ -784,10 +1062,11 @@ def test_deterministic_and_semantic_gaps_are_resolved_together_without_extra_rou
 
 
 @pytest.mark.parametrize("boundary", ["prerequisite", "readonly", "authority"])
-def test_review_of_correctable_draft_still_retains_terminal_boundaries(correction_setup, boundary):
+@pytest.mark.parametrize("damage", ["combined", "interface", "quote"])
+def test_review_of_correctable_draft_still_retains_terminal_boundaries(correction_setup, boundary, damage):
     def reject(stage, packet):
         if stage == "author":
-            return json.dumps(inconsistent_proposal(packet))
+            return render_inconsistent_proposal(inconsistent_proposal(packet, damage), damage)
         if stage == "review":
             if boundary == "readonly":
                 raise LLMReadOnlyViolation("Mutation detected")
@@ -815,14 +1094,15 @@ def test_review_of_correctable_draft_still_retains_terminal_boundaries(correctio
 
 
 @pytest.mark.parametrize("interrupted_stage", ["author", "review"])
-def test_interrupted_draft_correction_reuses_initial_response_and_feedback(correction_setup, interrupted_stage):
+@pytest.mark.parametrize("damage", ["combined", "interface", "quote"])
+def test_interrupted_draft_correction_reuses_initial_response_and_feedback(correction_setup, interrupted_stage, damage):
     interrupted = False
 
     def interrupt(stage, packet):
         nonlocal interrupted
         if stage == "author" and packet["node_id"] == "root":
             if not packet["feedback"]:
-                return json.dumps(inconsistent_proposal(packet))
+                return render_inconsistent_proposal(inconsistent_proposal(packet, damage), damage)
         correction = packet.get("feedback") if stage == "author" else packet.get("correction_feedback")
         if stage == interrupted_stage and packet["node_id"] == "root" and correction and not interrupted:
             interrupted = True

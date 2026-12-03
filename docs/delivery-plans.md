@@ -142,6 +142,19 @@ source requirements. Parents review their own work and checked child interfaces
 without receiving every descendant contract. The resulting plan uses the same
 readiness, execution, checkpoint, repair and final-gate commands as a flat plan.
 
+A child interface that exceeds its size limit can be shortened through the group's
+existing single correction round, together with other review findings. The corrected
+proposal still needs independent approval; source requirements and interface promises
+must be preserved. If it remains too long, preparation stops with
+`delivery_prepare.hierarchy_interface_too_large`. Detailed feedback stays in the
+private audit. This does not increase size limits or add retry rounds.
+
+A single missing JSON quote escape in a generated unit contract can use that same
+correction round when the rest of the proposal remains fully readable and valid.
+The original response stays in the private audit. The corrected response must be
+valid JSON and pass the existing authority and review checks; fixing only its
+serialization cannot erase a review rejection. Other malformed responses still stop.
+
 Repeating `delivery prepare` resumes saved hierarchical preparation when inputs
 and configuration are unchanged. Completed responses and finite attempt budgets
 are retained, including rejections and terminal stops. Changed inputs require a
