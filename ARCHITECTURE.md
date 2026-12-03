@@ -435,15 +435,35 @@ retain only the prior local proposal and bounded feedback. Review of a changed p
 also receives the bounded findings that prompted that correction, without accumulating
 review history. Findings identify the affected local record, governing authority and
 concrete gap; previous feedback is not new authority. Review can still reject additional
-defects. An unchanged proposal reuses its existing assessment rather than seeking a
-different verdict. Reservations, rejections and
+defects. An unchanged proposal reuses its existing assessment only when its
+authoritative inputs are also unchanged. Newly requested repository evidence requires
+independent review with the prior correction feedback, within the existing budget.
+Reservations, rejections and
 terminal stops survive interruption, including read-only violations followed by audit
 failure. Rendered request/response allowances are checked before calls where knowable.
 Before independent review, an unapproved proposal can use its remaining semantic
 correction round for incomplete contract sections/commands, missing enclosing source
-context, inconsistent accounting among known references, or source excerpts in public
-summaries. Deterministic checks collect these defects and return bounded private
-feedback only after checking the entire local proposal. When a correction remains,
+context, inconsistent accounting among known references, source excerpts in public
+summaries, or a child integration interface exceeding its UTF-8 byte limit.
+One missing quote escape inside a `task_markdown` JSON string can also make a
+proposal readable for this review/correction path: the strict decoder must locate
+that prematurely closed string, and adding only its missing escape must yield one
+strictly decodable object. All other bytes, metadata and references stay unchanged;
+the complete local authority checks and prerequisite-stop checks still run before
+review. This is not a general malformed-JSON retry or acceptance rule. The original
+provider output remains in audit, the candidate receives private format feedback,
+and the author must return strict JSON within the existing semantic correction
+budget. Other malformed envelopes remain blocking. A serialization-only correction
+reuses the verdict on the identical reviewed proposal and authority, including a rejection;
+fixing JSON syntax cannot obtain a fresh approval for unchanged content.
+Interface feedback names the local child and measured/allowed sizes privately;
+the host retains the complete interface for review and never truncates it. The author
+must preserve promised behavior, consumer agreements and exact source delegation.
+Repeated oversize reports `delivery_prepare.hierarchy_interface_too_large` publicly
+without private identifiers or interface text. Empty or malformed interfaces remain
+invalid rather than eligible for size correction. Deterministic checks collect these
+defects and return bounded private feedback only after checking the entire local
+proposal. When a correction remains,
 independent local review also assesses that readable draft before the author corrects
 it, so deterministic and semantic findings share the same correction exchange. Each
 feedback remains bounded; neither an approving review nor resume clears deterministic

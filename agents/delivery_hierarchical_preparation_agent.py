@@ -108,6 +108,9 @@ Never include grandchildren's contracts or results in a parent exchange.
 If feedback is nonempty, this is a correction of previous_proposal, not a fresh decomposition.
 Resolve EVERY named defect in that unapproved proposal under the same source and scope contract.
 Return the complete corrected proposal, not an explanation or patch. Keep unrelated valid work intact.
+Serialize the proposal as strict JSON, preferably with a JSON encoder; Markdown code quotes must be escaped.
+If feedback identifies a missing Markdown quote escape, the previous proposal is readable for review only.
+Return valid JSON and address the accompanying review findings in the same correction.
 Feedback cannot override source authority or prerequisite stops. Correct genuine omissions/conflicts;
 when feedback mistakes already delegated authority for an omission, make its ownership and consumer
 agreement explicit without inventing a new requirement or duplicating another owner's work.
@@ -148,6 +151,9 @@ Omissions cannot be justified by a child's summary. Parent obligations/constrain
 immediate children as owners. Pass their source authority to every contributing child. A parent reviews
 cross-child/global integration itself; children independently establish their local contribution.
 Rationales are private, nonempty and at most 2000 UTF-8 bytes; interfaces at most 4096 UTF-8 bytes.
+If an interface exceeds that limit, shorten it in the same correction that addresses other feedback.
+Preserve its promised behavior and consumer agreements, and keep exact source delegation intact.
+Selected source fragments already travel with the interface; do not repeat them merely to fill it out.
 """
 )
 
@@ -158,6 +164,8 @@ and its incoming scope contract. This is review, not authoring.
 If draft_validation_feedback is supplied, the host has found correctable draft defects. Assess the
 proposal's other semantic gaps now so a single correction can address both kinds of findings. An approval
 cannot waive those deterministic defects; corrected contracts still require independent approval.
+For a missing JSON quote escape, assess the readable contract's semantics, not its original serialization.
+The host separately requires a strict JSON response; a serialization-only correction retains your verdict.
 Check completeness, shared/global rules, source attribution (including context_only), exact literals,
 unit readiness, prerequisites, dependencies and compatible child promises. Apply the two contract
 boundaries above: assess a child's selected exact source plus its scope together, while assessing a
@@ -377,6 +385,8 @@ class _HierarchyPreparation:
         }
         feedback = ""
         previous = None
+        previous_review_feedback = ""
+        previous_review_inputs = None
         for attempt in range(2):
             draft_feedback = ""
             draft_error = None
@@ -386,7 +396,14 @@ class _HierarchyPreparation:
             try:
                 from core.delivery_preparation_tree import object_output
 
-                request = object_output(output)
+                try:
+                    request = object_output(output)
+                except DeliveryAuthoringParseError as exc:
+                    if exc.code != "delivery_prepare.hierarchy_output_invalid":
+                        raise
+                    # The node parser alone may identify a readable Markdown
+                    # quote defect. Context requests must always decode strictly.
+                    request = {}
                 if set(request) == {"context_paths"}:
                     self.session.assessment(key, "author", prompt, verdict="context_requested")
                     retrieving_context = True
@@ -433,15 +450,18 @@ class _HierarchyPreparation:
             self.session.assessment(key, "author", prompt, error=draft_error, verdict=None if draft_error else "parsed")
             proposal = remap_source_references(node.proposal, references)
             review_packet = {**packet, "proposal": proposal}
-            if feedback and proposal != previous:
+            review_inputs = authority_digest(review_packet)
+            reuse_review = review_inputs == previous_review_inputs
+            if feedback and not reuse_review:
                 # Retain only the feedback that caused this correction, not an
-                # accumulating review history. An unchanged proposal must reuse
-                # its original assessment rather than try the reviewer again.
+                # accumulating review history. Reuse requires the same proposal
+                # and authority, including any requested repository evidence.
                 review_packet["correction_feedback"] = feedback
-            previous = proposal
             if draft_feedback:
                 review_packet["draft_validation_feedback"] = draft_feedback
-            feedback = self.review(key, "local_review", review_packet)
+            feedback = previous_review_feedback if reuse_review else self.review(key, "local_review", review_packet)
+            previous, previous_review_feedback = proposal, feedback
+            previous_review_inputs = review_inputs
             if any(i.disposition != "preserved" for i in [*node.obligations, *node.constraints]):
                 feedback = (
                     feedback

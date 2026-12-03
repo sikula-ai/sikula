@@ -440,6 +440,9 @@ def public_delivery_preparation_failure(error: BaseException) -> tuple[str, str]
         "delivery_obligation_repair.assignment_invalid": "Unauthorized obligation ownership change.",
         "delivery_constraint_repair.assignment_invalid": "Unauthorized constraint ownership change.",
         "delivery_prepare.recovery_scope_changed": "Draft correction changed unrelated metadata or authority.",
+        "delivery_prepare.hierarchy_interface_too_large": (
+            "A child integration interface still exceeds its UTF-8 byte limit after the bounded correction."
+        ),
     }
     reason = reasons.get(code, "Preparation failed the required contract.")
     return code, f"Phase: {phase}. {reason} See local audit artifacts for details."

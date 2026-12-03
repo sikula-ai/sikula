@@ -38,6 +38,7 @@ MAX_PREPARATION_NODES = 64
 MAX_PREPARATION_PACKET_BYTES = 512 * 1024
 MAX_PREPARATION_RESPONSE_BYTES = 128 * 1024
 MAX_PREPARATION_REVIEW_FEEDBACK_BYTES = 4096
+MAX_PREPARATION_INTERFACE_BYTES = 4096
 _ID = re.compile(r"[a-z][a-z0-9_-]*\Z")
 
 
@@ -71,6 +72,45 @@ def object_output(output: str) -> dict[str, Any]:
         raise failure("hierarchy_output_invalid") from None
 
 
+def _readable_node_output(output: str) -> tuple[dict[str, Any], bool]:
+    """Recover one prematurely closed Markdown string for review, never acceptance.
+
+    Only insert one quote escape where the strict decoder stopped immediately
+    after a task_markdown string. The entire result must then decode strictly;
+    metadata, references and all other bytes remain unchanged. Other malformed
+    envelopes stay invalid rather than entering a general best-effort parser.
+    """
+    try:
+        return object_output(output), False
+    except DeliveryAuthoringParseError as original:
+        if original.code != "delivery_prepare.hierarchy_output_invalid":
+            raise
+        try:
+            json.loads(output)
+        except json.JSONDecodeError as exc:
+            if exc.msg != "Expecting ',' delimiter":
+                raise original from None
+            tokens = list(re.finditer(r'"(?:\\.|[^"\\])*"|[^\s]', output[: exc.pos]))
+            if (
+                len(tokens) < 3
+                or tokens[-3].group() != '"task_markdown"'
+                or tokens[-2].group() != ":"
+                or not tokens[-1].group().startswith('"')
+                or not tokens[-1].group().endswith('"')
+            ):
+                raise original from None
+            closing_quote = tokens[-1].end() - 1
+        except (ValueError, RecursionError):
+            raise original from None
+        else:
+            # Duplicate keys and invalid Unicode are not quote-escaping defects.
+            raise original from None
+        repaired = output[:closing_quote] + "\\" + output[closing_quote:]
+        if delivery_output_has_prerequisite_stop(repaired):
+            raise failure("prerequisite_stop")
+        return object_output(repaired), True
+
+
 def refs(value: Any, allowed: set[str]) -> list[str]:
     if (
         not isinstance(value, list)
@@ -92,10 +132,12 @@ class PreparationProtocolError(DeliveryAuthoringParseError):
 class PreparationDraftCorrection(DeliveryAuthoringParseError):
     """An unapproved local proposal needs correction under unchanged source authority."""
 
-    def __init__(self, node: PreparationNode, corrections: list[str]) -> None:
+    def __init__(
+        self, node: PreparationNode, corrections: list[str], *, code: str = "delivery_prepare.hierarchy_draft_invalid"
+    ) -> None:
         super().__init__(
-            "delivery_prepare.hierarchy_draft_invalid",
-            "The local proposal needs contract, delegation, accounting or public summary corrections.",
+            code,
+            "The local proposal needs contract, delegation, accounting, interface or public summary corrections.",
         )
         self.phase = "delivery_prepare_hierarchy"
         self.node = node
@@ -206,10 +248,17 @@ def parse_node(
 ) -> PreparationNode:
     if delivery_output_has_prerequisite_stop(output):
         raise failure("prerequisite_stop")
-    data = object_output(output)
+    data, quote_correction = _readable_node_output(output)
     if source_references is not None:
         data = remap_source_references(data, source_references)
     corrections: list[str] = []
+    if quote_correction:
+        corrections.append(
+            "A task_markdown string contains an unescaped quotation mark. Return strictly valid JSON; "
+            "serialize Markdown with a JSON encoder and escape embedded quotes without changing its requirements. "
+            "The readable proposal shown for review includes only that missing quote escape."
+        )
+    interface_corrections: list[str] = []
     if set(data) != {"title", "children", "units", "constraints", "obligations", "source_accounting"}:
         raise failure("hierarchy_output_invalid")
     if not isinstance(data["title"], str) or not data["title"].strip() or len(data["title"]) > 200:
@@ -249,8 +298,18 @@ def parse_node(
         if set(child) != {"id", "integration_context", "source_fragment_ids", "depends_on"}:
             raise failure("hierarchy_output_invalid")
         context = child["integration_context"]
-        if not isinstance(context, str) or not context.strip() or len(context.encode("utf-8")) > 4096:
+        if not isinstance(context, str) or not context.strip():
             raise failure("hierarchy_required")
+        context_bytes = len(context.encode("utf-8"))
+        if context_bytes > MAX_PREPARATION_INTERFACE_BYTES:
+            # Defer correction until all readable authority has been validated.
+            # Keep the original interface intact for independent review.
+            interface_corrections.append(
+                f"Child {child['id']} integration_context is {context_bytes} UTF-8 bytes; "
+                f"the limit is {MAX_PREPARATION_INTERFACE_BYTES}. Shorten it while preserving its promised "
+                "behavior and consumer agreements. Keep exact source delegation intact; "
+                "do not remove requirements to fit the limit."
+            )
         selected = refs(child["source_fragment_ids"], set(fragment_ids))
         if not selected:
             raise failure("hierarchy_authority_changed")
@@ -398,8 +457,18 @@ def parse_node(
     data["constraints"] = [asdict(c) for c in constraints]
     data["obligations"] = [asdict(o) for o in obligations]
     node = PreparationNode(key, data, units, obligations, constraints, fragment_ids)
+    if interface_corrections:
+        raise PreparationDraftCorrection(
+            node, interface_corrections + corrections, code="delivery_prepare.hierarchy_interface_too_large"
+        )
     if corrections:
-        raise PreparationDraftCorrection(node, corrections)
+        raise PreparationDraftCorrection(
+            node,
+            corrections,
+            code="delivery_prepare.hierarchy_output_invalid"
+            if quote_correction
+            else "delivery_prepare.hierarchy_draft_invalid",
+        )
     return node
 
 
