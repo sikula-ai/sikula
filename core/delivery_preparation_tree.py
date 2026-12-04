@@ -209,6 +209,16 @@ class PreparationNode:
     constraints: list[DeliveryAuthoringConstraintDraft]
     fragments: tuple[str, ...]
 
+    def contribution_fragments(self, owner: str) -> frozenset[str]:
+        """Exact local authority attached to an owner before group expansion."""
+        outcomes = {o.id for o in self.obligations if owner in o.unit_ids}
+        rules = {c.id for c in self.constraints if owner in c.unit_ids}
+        return frozenset(
+            record["source_fragment_id"]
+            for record in self.proposal["source_accounting"]
+            if outcomes.intersection(record["obligation_ids"]) or rules.intersection(record["constraint_ids"])
+        )
+
 
 def remap_source_references(proposal: dict[str, Any], references: dict[str, str]) -> dict[str, Any]:
     """Translate only declared reference fields; never guess or rewrite source text."""
@@ -245,9 +255,12 @@ def parse_node(
     root: Path,
     source_references: dict[str, str] | None = None,
     prerequisite_ids: frozenset[str] = frozenset(),
+    inherited_fragments: frozenset[str] = frozenset(),
 ) -> PreparationNode:
     if delivery_output_has_prerequisite_stop(output):
         raise failure("prerequisite_stop")
+    if not inherited_fragments <= set(fragment_ids):
+        raise failure("hierarchy_authority_changed")
     data, quote_correction = _readable_node_output(output)
     if source_references is not None:
         data = remap_source_references(data, source_references)
@@ -424,15 +437,6 @@ def parse_node(
         if not isinstance(rationale, str) or not rationale.strip() or len(rationale.encode("utf-8")) > 2000:
             raise failure("hierarchy_output_invalid")
         mapped_rules.update(hard)
-        for child in children:
-            if any(child["id"] in outcomes[o].unit_ids for o in own) or any(
-                child["id"] in rules[c].unit_ids for c in hard
-            ):
-                if fragment not in child["source_fragment_ids"]:
-                    corrections.append(
-                        f"Child {child['id']} owns an outcome/rule mapped to {fragment}; delegate that fragment "
-                        "and its enclosing context to the child and align accounting."
-                    )
     if mapped_rules != set(rules):
         corrections.append("Every local constraint must be mapped from at least one source_accounting record.")
     from core.delivery_prepare_writer import _canonicalize_markdown_headings
@@ -457,6 +461,16 @@ def parse_node(
     data["constraints"] = [asdict(c) for c in constraints]
     data["obligations"] = [asdict(o) for o in obligations]
     node = PreparationNode(key, data, units, obligations, constraints, fragment_ids)
+    for child in children:
+        required = inherited_fragments | node.contribution_fragments(child["id"])
+        missing = required - set(child["source_fragment_ids"])
+        if missing:
+            corrections.append(
+                f"Child {child['id']} contributes to local or inherited whole-group requirements; "
+                f"delegate these missing source fragments and their enclosing context: {', '.join(sorted(missing))}. "
+                "Align source_accounting child_ids/dispositions. Inherited requirements still apply "
+                "when this proposal assigns its own outcomes/rules only to direct units."
+            )
     if interface_corrections:
         raise PreparationDraftCorrection(
             node, interface_corrections + corrections, code="delivery_prepare.hierarchy_interface_too_large"

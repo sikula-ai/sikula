@@ -158,6 +158,224 @@ def test_tree_prepares_checked_plan_and_reuses_all_accepted_work(setup):
     assert len(plan["checkpoint_authority"]) == 6
 
 
+@pytest.fixture
+def inherited_setup(setup):
+    setup[1].write_text(SOURCE + "\n## Shared outcome\n\nPreserve consistent behavior across the public interface.\n")
+    return setup
+
+
+def inherited_proposal(packet, *, depth=2, kind="obligation", omit=False):
+    key = packet["node_id"]
+    fragments = [f["id"] for f in packet["source_fragments"]]
+    level = 0 if key == "root" else len(key.split("."))
+    data = proposal(key, fragments, branch=level < depth)
+    if key == "root" and kind == "constraint":
+        data["obligations"][0]["source_fragment_ids"] = fragments[:-1]
+        data["constraints"] = [
+            {
+                "id": "shared_rule",
+                "kind": "security_boundary",
+                "summary": "The assigned components preserve their common safety boundary.",
+                "unit_ids": ["alpha", "beta", "work"],
+                "disposition": "preserved",
+            }
+        ]
+        data["source_accounting"][-1].update(obligation_ids=[], constraint_ids=["shared_rule"])
+    elif key != "root":
+        # Local ownership cannot narrow the ancestor's whole-group contribution.
+        data["obligations"][0]["unit_ids"] = ["work"]
+    if omit:
+        for child in data["children"]:
+            child["source_fragment_ids"] = fragments[:-1]
+        data["source_accounting"][-1]["child_ids"] = []
+    return data
+
+
+@pytest.mark.parametrize("kind", ["obligation", "constraint"])
+@pytest.mark.parametrize("depth", [2, 3])
+def test_inherited_contribution_is_corrected_and_reviewed_before_descendants(inherited_setup, kind, depth):
+    target = ".".join(["alpha"] * (depth - 1))
+
+    def author(stage, packet):
+        if stage == "author":
+            return json.dumps(
+                inherited_proposal(
+                    packet,
+                    depth=depth,
+                    kind=kind,
+                    omit=packet["node_id"] == target and not packet["feedback"],
+                )
+            )
+
+    llm = TreeLLM(hook=author)
+    audit = []
+    draft = prepare(inherited_setup, llm, audit.append)
+    local = [(stage, p) for stage, p in llm.calls if p.get("node_id") == target]
+    assert [stage for stage, _ in local] == ["author", "review", "author", "review", "integration"]
+    shared = local[0][1]["source_fragments"][-1]["id"]
+    for stage, packet in local:
+        assert shared in packet["inherited_source_fragment_ids"]
+        assert shared in {f["id"] for f in packet["source_fragments"]}
+    assert "inherited whole-group" in local[2][1]["feedback"]
+    assert shared in local[2][1]["feedback"]
+    assert local[1][1]["draft_validation_feedback"]
+    assert local[3][1]["correction_feedback"]
+    # Independent approval cannot waive the initial deterministic omission.
+    assert all(shared not in c["source_fragment_ids"] for c in local[1][1]["proposal"]["children"])
+    assert all(shared in c["source_fragment_ids"] for c in local[3][1]["proposal"]["children"])
+    corrected_review_index = next(i for i, call in enumerate(llm.calls) if call == local[3])
+    assert not any(p.get("node_id", "").startswith(target + ".") for _, p in llm.calls[:corrected_review_index])
+    for stage, packet in llm.calls:
+        if packet.get("node_id", "").startswith(target + "."):
+            assert shared in packet["inherited_source_fragment_ids"]
+    from core.delivery_authority import validate_checkpoint_attribution
+    from core.delivery_obligations import delivery_authority_fragments
+
+    validate_checkpoint_attribution(draft.source_accounting, draft.checkpoints, draft.obligations, draft.constraints)
+    fragment = delivery_authority_fragments(inherited_setup[1].read_text())[-1].id
+    record = next(r for r in draft.source_accounting if r.source_fragment_id == fragment)
+    assert set(record.checkpoint_ids) == {c.id for c in draft.checkpoints}
+    root, task, cfg = inherited_setup
+    written = write_delivery_prepare_artifacts(
+        draft,
+        output_dir=".sikula/delivery/hierarchy",
+        project_root=root,
+        project_config=cfg,
+        source_task_description=task.read_text(),
+        source_task_path=task,
+    )
+    assert written.prepared, written
+    control = preparation_directory(root, "hierarchy") / "control.json"
+    before = control.read_bytes(), len(llm.calls), len(audit)
+    assert prepare(inherited_setup, llm, audit.append) == draft
+    assert (control.read_bytes(), len(llm.calls), len(audit)) == before
+
+
+@pytest.mark.parametrize("ownership", ["parent_only", "context_only"])
+def test_noncontributing_delegation_does_not_inherit_whole_group_authority(inherited_setup, ownership):
+    def author(stage, packet):
+        if stage != "author":
+            return None
+        data = inherited_proposal(packet, omit=packet["node_id"] == "alpha")
+        if packet["node_id"] == "root":
+            data["obligations"][0]["unit_ids"] = ["work"]
+            if ownership == "context_only":
+                data["obligations"][0]["source_fragment_ids"] = data["obligations"][0]["source_fragment_ids"][:-1]
+                data["source_accounting"][-1].update(disposition="delegated", obligation_ids=[])
+        return json.dumps(data)
+
+    llm = TreeLLM(hook=author)
+    draft = prepare(inherited_setup, llm)
+    alpha = [p for _, p in llm.calls if p.get("node_id") == "alpha"]
+    assert all(p["inherited_source_fragment_ids"] == [] for p in alpha)
+    shared = alpha[0]["source_fragments"][-1]["id"]
+    descendants = [p for _, p in llm.calls if p.get("node_id", "").startswith("alpha.")]
+    assert descendants and all(shared not in {f["id"] for f in p["source_fragments"]} for p in descendants)
+    assert not any(p.get("feedback") for p in alpha)
+    assert draft.constraint_verification.checkpoint_authority_complete
+
+
+def test_repeated_inherited_omission_cannot_publish_or_refill_budget(inherited_setup):
+    def author(stage, packet):
+        if stage == "author":
+            return json.dumps(inherited_proposal(packet, omit=packet["node_id"] == "alpha"))
+
+    llm = TreeLLM(hook=author)
+    for _ in range(2):
+        with pytest.raises(DeliveryAuthoringParseError) as caught:
+            prepare(inherited_setup, llm)
+        assert caught.value.code == "delivery_prepare.hierarchy_draft_invalid"
+        assert sum(stage == "author" and p["node_id"] == "alpha" for stage, p in llm.calls) == 2
+        assert not any(p.get("node_id", "").startswith("alpha.") for _, p in llm.calls)
+    assert not (inherited_setup[0] / ".sikula/delivery/hierarchy/plan.yaml").exists()
+
+
+def test_parent_correction_rechecks_changed_inherited_authority_only(inherited_setup):
+    def correct_parent(stage, packet):
+        if stage == "author":
+            data = inherited_proposal(packet)
+            if packet["node_id"] == "root":
+                data["obligations"][0]["unit_ids"] = ["alpha", "work"] if packet["feedback"] else ["work"]
+            return json.dumps(data)
+        if stage == "integration" and packet["node_id"] == "root" and not packet.get("correction_feedback"):
+            return json.dumps(
+                {
+                    "kind": "revise",
+                    "input_fingerprint": packet["input_fingerprint"],
+                    "feedback": "The first group also contributes to the shared outcome; correct its ownership.",
+                }
+            )
+
+    llm = TreeLLM(hook=correct_parent)
+    draft = prepare(inherited_setup, llm)
+    for node in ("alpha", "alpha.alpha", "alpha.beta"):
+        reviews = [p for stage, p in llm.calls if stage == "review" and p["node_id"] == node]
+        assert len(reviews) == 2
+        assert reviews[0]["proposal"] == reviews[1]["proposal"]
+        assert reviews[0]["inherited_source_fragment_ids"] == []
+        assert reviews[1]["inherited_source_fragment_ids"]
+        assert reviews[0]["input_fingerprint"] != reviews[1]["input_fingerprint"]
+    assert sum(stage == "review" and p["node_id"] == "beta" for stage, p in llm.calls) == 1
+    count = len(llm.calls)
+    assert prepare(inherited_setup, llm) == draft
+    assert len(llm.calls) == count
+
+
+def test_interrupted_inherited_correction_reuses_approved_ancestor(inherited_setup):
+    interrupted = False
+
+    def author(stage, packet):
+        nonlocal interrupted
+        if stage != "author":
+            return None
+        if packet["node_id"] == "alpha" and packet["feedback"] and not interrupted:
+            interrupted = True
+            raise KeyboardInterrupt
+        return json.dumps(inherited_proposal(packet, omit=packet["node_id"] == "alpha" and not packet["feedback"]))
+
+    llm = TreeLLM(hook=author)
+    with pytest.raises(KeyboardInterrupt):
+        prepare(inherited_setup, llm)
+    draft = prepare(inherited_setup, llm)
+    assert sum(stage == "author" and p["node_id"] == "root" for stage, p in llm.calls) == 1
+    alpha = [stage for stage, p in llm.calls if p.get("node_id") == "alpha"]
+    assert alpha == ["author", "review", "author", "author", "review", "integration"]
+    count = len(llm.calls)
+    assert prepare(inherited_setup, llm) == draft
+    assert len(llm.calls) == count
+
+
+@pytest.mark.parametrize("boundary", ["unknown_source", "unknown_owner", "prerequisite"])
+def test_inherited_omission_cannot_mask_nonretryable_authority(inherited_setup, boundary):
+    def author(stage, packet):
+        if stage != "author":
+            return None
+        data = inherited_proposal(packet, omit=packet["node_id"] == "alpha")
+        if packet["node_id"] == "alpha":
+            if boundary == "unknown_source":
+                data["children"][0]["source_fragment_ids"].append("unknown")
+            elif boundary == "unknown_owner":
+                data["obligations"][0]["unit_ids"].append("unknown")
+            else:
+                return json.dumps({"kind": "stop_and_follow_up"})
+        return json.dumps(data)
+
+    llm = TreeLLM(hook=author)
+    with pytest.raises(DeliveryAuthoringParseError) as caught:
+        prepare(inherited_setup, llm)
+    assert caught.value.code != "delivery_prepare.hierarchy_draft_invalid"
+    assert [stage for stage, p in llm.calls if p.get("node_id") == "alpha"] == ["author"]
+
+
+def test_inherited_authority_must_be_in_local_source_before_any_call(inherited_setup):
+    from agents.delivery_hierarchical_preparation_agent import _HierarchyPreparation
+
+    runner = _HierarchyPreparation(None, inherited_setup[0], inherited_setup[1].read_text(), {}, "")
+    with pytest.raises(DeliveryAuthoringParseError, match="Hierarchical preparation") as caught:
+        runner.node("root", tuple(runner.fragments), "Scope", 0, inherited_fragments=frozenset({"unknown"}))
+    assert caught.value.code == "delivery_prepare.hierarchy_authority_changed"
+
+
 @pytest.mark.parametrize("case", ["total_limit", "total_overflow", "local_overflow"])
 def test_hierarchy_enforces_separate_local_and_total_outcome_limits(setup, case):
     def many_outcomes(stage, packet):
