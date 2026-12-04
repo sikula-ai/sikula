@@ -50,6 +50,15 @@ Source fragment IDs such as f1 are exact host-assigned references, stable across
 supplied local references are valid; the host maps them back to canonical source IDs for publication.
 Local owner/dependency references expand to all units of the named child group. The host prefixes IDs;
 root is reserved for final integration. Siblings do not own each other's work.
+inherited_source_fragment_ids identifies supplied source authority that an ancestor attached to this
+whole group as an obligation/constraint contributor. It governs EVERY unit in this subtree, so pass
+these exact fragments and their enclosing context to EVERY immediate child and preserve their applicable
+requirements in direct unit contracts. Keep this delegation even when local outcomes/rules name only
+direct units or accounting treats the fragments as context_only. Do not invent duplicate obligations.
+For each immediate child, the host carries this inherited set plus source mapped to local obligations
+and constraints naming that child as an owner. Other supplied source remains subject to ordinary
+relevance checks; context-only delegation alone does not make it inherited whole-group authority.
+Parent-only integration outcomes should name their direct integration units, not unrelated child groups.
 node_role is final_gate only at root; every other node is already a checkpoint. Its immediate children
 are nested under that checkpoint. Do not add another wrapper to make those children nested.
 Every child becomes an intermediate checkpoint with its integration_context. A dependency on a child
@@ -368,17 +377,27 @@ class _HierarchyPreparation:
         raise AssertionError("Bounded review did not return or raise")
 
     def node(
-        self, key: str, fragments: tuple[str, ...], contract: str, depth: int, inputs: list[dict] | None = None
+        self,
+        key: str,
+        fragments: tuple[str, ...],
+        contract: str,
+        depth: int,
+        inputs: list[dict] | None = None,
+        *,
+        inherited_fragments: frozenset[str] = frozenset(),
     ) -> AcceptedPreparation:
         self.nodes.add(key)
         if depth > MAX_PREPARATION_DEPTH or len(self.nodes) > MAX_PREPARATION_NODES:
             raise failure("hierarchy_required")
+        if not inherited_fragments <= set(fragments):
+            raise failure("hierarchy_authority_changed")
         references = {fragment: self.source_references[fragment] for fragment in fragments}
         packet = {
             "node_id": key,
             "node_role": "final_gate" if key == "root" else "checkpoint",
             "scope_contract": contract,
             "dependency_interfaces": inputs or [],
+            "inherited_source_fragment_ids": [references[f] for f in fragments if f in inherited_fragments],
             "source_fragments": [{**self.fragments[f].to_prompt_dict(), "id": references[f]} for f in fragments],
             "project_context": self.context,
             "guidelines": self.guidelines,
@@ -422,6 +441,7 @@ class _HierarchyPreparation:
                         root=self.root,
                         source_references={alias: fragment for fragment, alias in references.items()},
                         prerequisite_ids=frozenset(item["id"] for item in inputs or []),
+                        inherited_fragments=inherited_fragments,
                     )
                 except PreparationDraftCorrection as exc:
                     if attempt != 0:
@@ -494,6 +514,7 @@ class _HierarchyPreparation:
                         child["integration_context"],
                         depth + 1,
                         [*(inputs or []), *(interfaces[k] for k in child["depends_on"])],
+                        inherited_fragments=inherited_fragments | node.contribution_fragments(child["id"]),
                     )
                 )
             if children:

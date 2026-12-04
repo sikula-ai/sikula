@@ -384,7 +384,17 @@ contracts or review history. Approval of a child establishes preparation authori
 not successful implementation. Runtime checkpoint and final gates remain mandatory.
 
 Local IDs are prefixed deterministically during assembly. Group ownership and dependency
-references expand to the group's units. Child preparation receives both declared
+references expand to the group's units. Preparation carries source fragments mapped
+to ancestor obligations or constraints naming the whole group as inherited contribution
+authority. Both author and independent reviewer receive these exact source references;
+every immediate child must receive them, even if the local proposal assigns its own
+outcomes only to direct units. Missing delegation is corrected within the existing
+local semantic round before descendants are authored. Newly required authority changes
+the review input fingerprint; an unchanged proposal cannot reuse approval under different
+inherited authority. No checkpoint attribution or receipt is widened after review.
+Parent-only integration ownership and context-only delegation do not, by themselves,
+create inherited whole-group authority. The final assembled attribution check remains
+mandatory. Child preparation receives both declared
 local prerequisite interfaces and inherited prerequisite interfaces at every level,
 within the same rendered-packet bounds. Private interface IDs include their declaring
 node so equally named local owners cannot shadow inherited inputs. No descendant

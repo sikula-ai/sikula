@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Hierarchical preparation preserves shared requirements through nested groups,
+  catching missing delegation before it can invalidate an otherwise reviewed plan.
 - Hierarchical delivery preparation can correct an oversized child interface within
   its existing correction budget instead of stopping before review.
 - Hierarchical preparation can recover a missing quote escape in generated contract
